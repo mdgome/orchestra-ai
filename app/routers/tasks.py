@@ -14,8 +14,9 @@ router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 @router.get("", response_model=list[TaskOut])
 async def list_tasks(status_filter: str | None = Query(None, alias="status"), limit: int = Query(50, ge=1, le=200),
-                     offset: int = Query(0, ge=0), c: Container = Depends(get_container)):
-    return await c.tasks.list_tasks(status_filter, limit, offset)
+                     offset: int = Query(0, ge=0), mode: str | None = Query(None), c: Container = Depends(get_container)):
+    """`mode` omitted = WORKFLOW tasks only; TEST_ONLY lists test runs, ALL both."""
+    return await c.tasks.list_tasks(status_filter, limit, offset, mode=mode)
 
 
 @router.post("", response_model=TaskOut, status_code=status.HTTP_201_CREATED)

@@ -87,6 +87,8 @@ TEST_RUN_TESTS_FAILED = "TESTS_FAILED"
 TEST_RUN_TOO_FEW_TESTS = "TOO_FEW_TESTS"
 TEST_RUN_PROJECT_BUSY = "PROJECT_BUSY"
 TEST_RUN_IDEMPOTENCY_KEY_MAX_LENGTH = 128                # the column is String(128)
+TASK_MODE_FILTERS = ("WORKFLOW", "TEST_ONLY", "ALL")      # ?mode= of the task lists; omitted = WORKFLOW (E2)
+TASK_MODE_FILTER_DEFAULT = "WORKFLOW"
 
 # --- Runner dispatch / backoff ---------------------------------------------------------
 DEFER_BASE_SECONDS = 5.0           # first defer waits BASE, then BASE*2, BASE*4 ... capped at MAX

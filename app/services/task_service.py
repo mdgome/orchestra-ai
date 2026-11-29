@@ -218,11 +218,14 @@ class TaskService:
         return task
 
     async def list_tasks(self, status: str | None, limit: int, offset: int,
-                         project_id: uuid.UUID | None = None) -> list[Task]:
+                         project_id: uuid.UUID | None = None, mode: str | None = None) -> list[Task]:
+        """`mode` omitted = WORKFLOW tasks only (a test run is listed with mode=TEST_ONLY or ALL)."""
+        task_mode = V.validate_task_mode_filter(mode)
         async with self.db.transaction() as s:
             if project_id is not None and await ProjectRepository(s).get(project_id) is None:
                 raise NotFound("project not found")
-            return await TaskRepository(s).list(status=status, limit=limit, offset=offset, project_id=project_id)
+            return await TaskRepository(s).list(status=status, limit=limit, offset=offset, project_id=project_id,
+                                                mode=task_mode)
 
     async def update_task(self, task_id: uuid.UUID, *, requirements: str | None = None,
                           limits: dict | None = None) -> Task:

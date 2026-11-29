@@ -210,6 +210,7 @@ class TaskOut(_Out):
     id: uuid.UUID
     conversation_id: uuid.UUID
     project_id: uuid.UUID | None = None
+    mode: str = "WORKFLOW"                  # WORKFLOW | TEST_ONLY (a Project Test Run)
     status: str
     requirements: str
     limits: dict

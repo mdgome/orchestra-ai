@@ -56,6 +56,15 @@ def validate_artifact_kind(kind: str | None, allowed: tuple[str, ...]) -> None:
         raise ValidationFailed("unknown artifact kind", {"allowed": list(allowed)})
 
 
+def validate_task_mode_filter(mode: str | None) -> str | None:
+    """The ?mode= of the task lists: omitted = WORKFLOW only, TEST_ONLY, or ALL. Returns the mode to filter by (None = no
+    filter, i.e. ALL). Anything else is a 422."""
+    chosen = P.TASK_MODE_FILTER_DEFAULT if mode is None else mode
+    if chosen not in P.TASK_MODE_FILTERS:
+        raise ValidationFailed("unknown task mode filter", {"allowed": list(P.TASK_MODE_FILTERS)})
+    return None if chosen == "ALL" else chosen
+
+
 def validate_changes_path_filter(path: str | None) -> str | None:
     """A relative POSIX path (an exact file or a directory prefix): no absolute path, drive, `..`, empty segment or control
     character. It only selects among paths the measurement already found; it never opens anything."""

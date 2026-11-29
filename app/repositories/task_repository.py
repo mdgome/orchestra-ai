@@ -101,12 +101,15 @@ class TaskRepository:
         return (await self.s.execute(select(Task).where(Task.id == task_id).with_for_update())).scalar_one_or_none()
 
     async def list(self, *, status: str | None = None, limit: int = 50, offset: int = 0,
-                   project_id: uuid.UUID | None = None) -> list[Task]:
-        stmt = select(Task).order_by(Task.created_at.desc()).limit(limit).offset(offset)
+                   project_id: uuid.UUID | None = None, mode: str | None = None) -> list[Task]:
+        """`mode` None = every mode. The filters are in the WHERE, so LIMIT/OFFSET page over the filtered set."""
+        stmt = select(Task).order_by(Task.created_at.desc(), Task.id).limit(limit).offset(offset)
         if status:
             stmt = stmt.where(Task.status == status)
         if project_id is not None:
             stmt = stmt.where(Task.project_id == project_id)
+        if mode is not None:
+            stmt = stmt.where(Task.mode == mode)
         return list((await self.s.execute(stmt)).scalars())
 
     async def test_run_by_key(self, project_id: uuid.UUID, key: str) -> Task | None:
