@@ -33,6 +33,7 @@ from functools import partial
 from pathlib import Path
 
 from app.infra.command_executor import CommandExecutor, CommandSpec
+from app.infra.workspace_fingerprint import tracking_mode
 from app.infra.workspace_guard import resolve_inside_root, resolve_project_root
 from app.models.states import CliOutcome
 from app.providers.preflight import PreflightReport, scan_home_settings, scan_project_settings
@@ -293,11 +294,17 @@ class DiagnosticsService:
             probes = dict(zip(argvs, results))
             complete = complete and all(state not in ("timeout", "error", "deadline") for state, _ in results)
         git, java = probes.get("git"), probes.get("java")
+        tracking: tuple[str, object] = ("skipped", None)
+        if root is not None:
+            stage = self._stage_timeout(deadline)
+            tracking = ("deadline", None) if stage is None else await self._fs(
+                view.id, partial(tracking_mode, root, timeout=stage), stage)
+            complete = complete and tracking[0] == "ok"
         capability = await self._reading(self._read_capability, deadline=deadline)
         tracked = await self._reading(self._read_tracked, view.id, deadline=deadline)
         complete = complete and all(kind in ("ok", "unconfigured") for kind, _ in (capability, tracked))
         items = [*self._workspace_items(facts, fs_note), self._git_item(root, git, fs_note),
-                 *self._cli_items(), self._settings_item(facts, fs_note), self._auth_item(),
+                 self._tracking_item(root, tracking, fs_note), *self._cli_items(), self._settings_item(facts, fs_note), self._auth_item(),
                  *self._policy_items(facts, fs_note), self._java_item(facts, java), self._python_item(facts, policy),
                  self._env_item(policy), self._junit_item(policy), self._runner_item(runtime),
                  self._process_tracking_item(capability), self._tracked_item(tracked), self._lock_item(view)]
@@ -355,6 +362,30 @@ class DiagnosticsService:
             return self._item("GIT_AVAILABLE", Status.PASS, text)
         return self._item("GIT_AVAILABLE", Status.WARN, f"git could not be run ({state})",
                           "install git: change tracking falls back to content hashing without it")
+
+    def _tracking_item(self, root: Path | None, outcome: tuple[str, object], note: str) -> DiagnosticItem:
+        """How `WORKSPACE_FINGERPRINT_V1` will measure this workspace (the same decision the fingerprint makes). CONTENT never
+        blocks anything; it is a WARN because a CLEAN/DIRTY answer by content hash cannot tell a test run's build output from a
+        user's change. A mode that could not be decided in time is UNKNOWN."""
+        code = "CHANGE_TRACKING_MODE"
+        status, value = outcome
+        if root is None:
+            return self._unknown(code, note or "the workspace was not accessible")
+        if status != "ok":
+            why = {"deadline": "the overall diagnostics deadline was reached before the tracking mode was decided",
+                   "busy": "a previous file inspection of this project is still running",
+                   "timeout": "git or the filesystem did not answer in time, so the tracking mode is not known",
+                   "error": "the tracking mode could not be decided"}.get(status, "the tracking mode was not checked")
+            return self._unknown(code, why)
+        mode, reason = value
+        if mode == "GIT":
+            return self._item(code, Status.PASS, "changes are tracked with git (HEAD, index and file content)")
+        return self._item(
+            code, Status.WARN,
+            f"this workspace is measured by content hashing, not git ({reason}); after a test run a build product cannot be "
+            "told from a change of yours, so the project may be left DIRTY_UNRESOLVED and ask for a decision",
+            "use a plain in-tree git repository (a linked worktree, a gitfile or an external git directory is not used) and "
+            "git-ignore build output; a test run still works without it")
 
     def _cli_items(self) -> list[DiagnosticItem]:
         report = self._get_preflight()

@@ -47,6 +47,15 @@ class _GitUnusable(Exception):
     pass
 
 
+class _GitTimeout(_GitUnusable):
+    """git did not answer in time. Still `_GitUnusable` for every existing caller (they fall back to the content walk); only
+    `tracking_mode` tells the two apart, because "too slow to decide" is not "not a git workspace"."""
+
+
+class TrackingModeUndetermined(Exception):
+    """`tracking_mode` could not decide GIT or CONTENT (git timed out or the filesystem could not be read)."""
+
+
 @dataclass(frozen=True)
 class Fingerprint:
     value: str       # "WORKSPACE_FINGERPRINT_V1:<sha256 hex>"
@@ -165,6 +174,8 @@ def _git(root: Path, subcommand: list[str], *, ok_codes=(0,), timeout: float | N
         proc = subprocess.run([*git_global_args(root), *subcommand], capture_output=True,
                               timeout=GIT_TIMEOUT_SECONDS if timeout is None else timeout,
                               env=git_env(), cwd=root, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise _GitTimeout(f"git {subcommand[0]} timed out") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise _GitUnusable(f"git {subcommand[0]} failed to run: {exc}") from exc
     if proc.returncode not in ok_codes:
@@ -172,7 +183,8 @@ def _git(root: Path, subcommand: list[str], *, ok_codes=(0,), timeout: float | N
     return proc.stdout
 
 
-def _git_usable(root: Path) -> None:
+def _git_usable(root: Path, *, timeout: float | None = None) -> None:
+    """`timeout` is only given by `tracking_mode` (a diagnostics probe); the default keeps the original behaviour."""
     version = _git_version()
     if version is None or version < MIN_GIT_VERSION:
         raise _GitUnusable("git is unavailable or too old")
@@ -181,8 +193,26 @@ def _git_usable(root: Path) -> None:
         raise _GitUnusable(".git is not a plain in-tree directory")           # gitfile / worktree / external gitdir
     if (gitdir / "commondir").exists() or (gitdir / "objects" / "info" / "alternates").exists():
         raise _GitUnusable("repository borrows objects or state from outside the workspace")
-    if _git(root, ["config", "--local", "--get", "core.worktree"], ok_codes=(0, 1)).strip():
+    if _git(root, ["config", "--local", "--get", "core.worktree"], ok_codes=(0, 1), timeout=timeout).strip():
         raise _GitUnusable("core.worktree is set")
+
+
+def tracking_mode(root: Path, *, timeout: float) -> tuple[str, str]:
+    """Which mode `compute_fingerprint` would choose for this workspace: ("GIT", "") or ("CONTENT", why). It asks the very same
+    `_git_usable` the fingerprint asks, so the two cannot disagree on a workspace (a linked worktree or gitfile is CONTENT,
+    even though `git rev-parse --is-inside-work-tree` succeeds there). Read-only; git runs with the fingerprint's hardened
+    environment and `timeout` seconds. It does NOT predict a later failure of `ls-files` (the fingerprint would then fall back
+    to CONTENT at measurement time). Raises TrackingModeUndetermined when git timed out or the filesystem could not be read."""
+    root = Path(root)
+    try:
+        _git_usable(root, timeout=timeout)
+    except _GitTimeout as exc:
+        raise TrackingModeUndetermined(str(exc)) from exc
+    except _GitUnusable as exc:
+        return "CONTENT", str(exc)
+    except OSError as exc:
+        raise TrackingModeUndetermined(describe_os_error("read", root, exc)) from exc
+    return "GIT", ""
 
 
 def _git_entries(root: Path) -> list[Entry]:
