@@ -160,3 +160,12 @@ E1은 `mode=TEST_ONLY` Task를 **내부에서** 만들고 끝까지 실행하는
 - 만료된 TEST_ONLY gate가 취소되어 새 run이 가능하고, WORKFLOW Task는 영향이 없다.
 - 전체 스위트가 격리 체크아웃에서 통과하고, 실행하지 못한 검증(실제 CLI·Gradle/Maven·POSIX)은 통과로 쓰지 않는다.
 - 영·한 문서가 구현과 일치하고 구조 비교를 통과한다.
+
+## 8. 구현 결과와 계획과의 차이 (작업 트리, 미커밋)
+
+- 전체 회귀(unit·architecture·API·integration_pg, 작업 트리에서 실행): **3372 passed, 12 skipped, 7 deselected** (E1 기준 3310에서 +62). 실패 없음. Windows에서만 실행했다.
+- WP1~WP6 모두 계획대로 구현했다. 새 시험: `tests/api/test_task_mode_api.py`(9), `test_test_run_reports_api.py`(13), `test_test_runs_api.py`(11), `tests/integration_pg/test_test_run_gate_expiry.py`(15), `tests/unit/test_diagnostics_tracking_mode.py`(13).
+- 변이 검사: 결정 쪽 재확인 제거 → 늦은 결정·경합 시험 4건 실패, sweep 쪽 재확인 제거 → 선확정 결정·대기 중 RESUME 시험 2건 실패(원복 확인).
+- 계획과 달라진 점: 진단은 별도 `_fs` stage로 실행하며(기존 stage 시간 계산 시험 불변), `GET /tasks` 정렬에 `id` tie-breaker를 더했다. 만료 경합 시험은 시계 주입으로 두 순서를 고정하고, 동시 실행은 불변식 시험으로만 확인했다(어느 쪽이 이기는지는 비결정적이며 실제로는 sweep이 먼저 이겼다).
+- 미실행/미검증: 실제 CLI E2E, 실제 Gradle/Maven, POSIX, 큰 workspace의 `/changes`. 진단은 `_git_usable` 이후 `ls-files` 실패로 측정 시 CONTENT가 되는 경우를 예측하지 않는다.
+- 남은 결정: 엄격한 DB 전용 생성(§4 항목 6), `/changes` 응답 크기 축소(항목 4).

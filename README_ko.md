@@ -70,11 +70,14 @@ URI에는 명사를 사용하고 동작은 HTTP 메서드로 표현합니다. �
 | GET | `/projects` · `/projects/{id}` | |
 | PATCH | `/projects/{id}` | `name`, `status`(`ARCHIVED`는 미종료 Task가 있으면 409), `test_policy`(생략=유지, 객체=검증 후 교체, `null`=제거, `name`/`status`의 `null`은 422. 이미 만든 Task의 정책 복사본은 바뀌지 않음) |
 | GET/POST | `/projects/{id}/tasks` | Project Workspace를 공유하는 Task 목록/생성(201, 실행은 하지 않음) |
+| POST | `/projects/{id}/test-runs` | Project Test Run: project 자체의 테스트 정책을 실행하며 에이전트는 없음. body는 `idempotency_key`만. 202 새 run, 200 재생(`replayed: true`), 409 `TEST_RUN_ACTIVE` / `IDEMPOTENCY_KEY_REUSED`. *Project Test Run* 참고 |
+| GET | `/projects/{id}/test-runs` | project의 test run을 최신순으로 페이지 조회(`total`, `has_more`, `next_offset`) |
+| GET | `/test-runs/{id}` | test run 하나: 결과, 프로세스 요약, 다음 행동(test run이 아닌 Task는 404) |
 | GET | `/projects/{id}/profile` | 활성 Project Profile 버전(*Project Profile* 참고) |
 | GET/POST | `/projects/{id}/profile-versions` | 버전 목록(최신순, 페이지네이션) / 새 버전 생성 **및 활성화**: 201, 활성 버전과 같으면 200 `created: false` |
 | GET | `/projects/{id}/diagnostics` | 읽기 전용 실행 준비 점검(*Health와 진단* 참고). `?refresh=true`는 30초 캐시를 우회(완전한 결과만 캐시) |
 | GET | `/health` | API 생존 여부와 Runner 준비 상태(*Health와 진단* 참고) |
-| GET/POST | `/tasks` | POST는 PENDING 작업을 **생성만** 하며(201), 아무 작업도 실행하지 않음 |
+| GET/POST | `/tasks` | POST는 PENDING 작업을 **생성만** 하며(201), 아무 작업도 실행하지 않음. GET은 `?mode=`를 받음(생략 = `WORKFLOW`만, `TEST_ONLY`, `ALL`, 그 외는 422) |
 | GET/PATCH | `/tasks/{id}` | GET 응답에 현재 lease, 최신 checkpoint 및 미결 승인 포함 |
 | POST | `/tasks/{id}/execution-requests` | 202. 요청을 저장하고 Runner가 실행함. 미결 요청이 있는 동안 멱등성 보장 |
 | POST | `/tasks/{id}/cancellation-requests` | 202. 요청을 기록하며 CLI 프로세스 종료가 확인된 후에만 CANCELLED 처리 |
@@ -193,12 +196,24 @@ live workspace를 이 baseline과 비교합니다.
 * Project당 진단은 한 번에 하나만 실행되고 동시 요청은 그 결과를 공유합니다. 파일 점검은 worker thread에서 best-effort
   timeout으로 실행되며, 멈춘 파일시스템은 중단시킬 수 없으므로 전체 deadline은 hard deadline이 **아닙니다**. 그런
   worker는 실제로 끝날 때까지 슬롯을 유지하고, 살아 있는 동안 파일 기반 항목은 `UNKNOWN`입니다.
+* `CHANGE_TRACKING_MODE`는 workspace를 어떻게 측정하는지 알려 줍니다. git을 쓰면(in-tree `.git` 디렉터리와 사용 가능한 git) `PASS`, content hash를 쓰면(저장소 없음, linked worktree나 gitfile, 외부 git 디렉터리, 사용 가능한 git 없음) `WARN`이며(`git rev-parse --is-inside-work-tree`가 아니라 `WORKSPACE_FINGERPRINT_V1`이 내리는 결정), 제한 시간 안에 판별하지 못하면 `UNKNOWN`입니다. 실행을 막지 않습니다. client는 모르는 item code를 무시해야 합니다.
 * `PROCESS_TRACKING`은 Runner의 프로세스 추적 capability를 보고합니다(`PASS` 지원됨, 지원하지 않는 플랫폼은 `WARN`이며
   tracked 명령이 untracked로 degrade, self-test 실패는 `blocks_execution`과 함께 `FAIL`, 확인할 수 없으면 `UNKNOWN`).
   지원되지 않으면 항목은 `blocks_features: ["TEST_RUN"]`을 가집니다. `TRACKED_EXECUTIONS`는 Project의 미해결 또는 anomaly
   tracked execution을 `causes`로 나열합니다(각각 `reason_code`, severity, `blocks_execution`, `recommendation`, 관련
   execution/request id, anomaly는 제한된 목록). 항목 status는 cause 중 가장 높은 severity입니다. 점검 항목이 바뀌었으므로
   `DIAGNOSTICS_POLICY_VERSION`은 2입니다(cache key의 일부).
+
+## Project Test Run
+
+`POST /projects/{id}/test-runs`는 project 자체의 테스트 정책을 공유 Workspace에서 실행하고 결과를 보고합니다. `mode = TEST_ONLY`인 일반 Task이며(`TaskOut.mode`), Planner, Reviewer, Developer, Tester 에이전트, session, prompt, provider가 관여하지 않고, 다른 Task와 같은 Project write lock, `PROJECT_DIRTY` gate, tracked 명령, 취소를 씁니다. 요청 body는 선택적인 `idempotency_key`만 받으며 명령, 경로, 환경, interpreter, 정책을 보낼 방법이 없습니다.
+
+* project당 활성 run은 하나입니다. 같은 key와 같은 project 정책은 run을 재생하고(200, `replayed: true`, 끝난 뒤에도), 활성 run이 있을 때 다른 key는 409 `TEST_RUN_ACTIVE`, 정책이 바뀐 뒤의 같은 key는 409 `IDEMPOTENCY_KEY_REUSED`입니다.
+* run은 accepted baseline을 **절대** 옮기지 않습니다. workspace가 그대로일 때만 `CLEAN`이며, run이 바꾼 추적 파일이나 추적되지 않는 빌드 산출물은 project를 `DIRTY_UNRESOLVED`로 남기고 다음 Task나 run이 결정을 요구합니다.
+* 바쁜 project는 제한된 시간만 기다리고(`PROJECT_BUSY`), 만료된 Human Gate에서 대기하는 run은 Runner가 취소합니다(`gate_expired`). 새 run을 시작하십시오.
+* `GET /tasks`는 `?mode=TEST_ONLY`나 `?mode=ALL`이 없으면 test run을 생략합니다. `GET /tasks/{id}/report`와 `/artifacts`에서 plan, design review, implementation, code review는 `not_applicable`(누락이 아니라 나열됨)이고 `current_re_evaluation`은 `applicable: false`, `all_met: null`입니다.
+* 단순한 in-tree git 저장소가 아닌 workspace(저장소 없음, linked worktree, gitfile, 외부 git 디렉터리)는 content hash로 측정하며 이는 빌드 산출물과 사용자의 변경을 구별하지 못합니다. 진단은 이를 `WARN` 항목 `CHANGE_TRACKING_MODE`로 알립니다. run은 그래도 받아들여집니다.
+* run 생성은 task 생성처럼 project 행 잠금 아래에서 project root를 검증하고 테스트 정책을 해석합니다. 데이터베이스만 쓰는 작업이 아닙니다. Windows에서만 검증했으며 실제 Maven/Gradle 빌드, 실제 CLI, POSIX는 실행하지 않았습니다.
 
 ## Project Profile
 

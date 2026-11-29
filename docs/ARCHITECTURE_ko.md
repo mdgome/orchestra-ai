@@ -174,6 +174,14 @@ CLI가 세션이 존재하지 않는다고 명시적으로 보고한 경우에�
   `verify_workspace`의 cooldown을 엽니다.
 * `lock_consistency`(DB, 전후 비교)와 `workspace_consistency`(파일, 측정 두 번)는 별개 필드입니다.
 
+## Project test run (`mode = TEST_ONLY`)
+
+* test run은 새 table이나 새 lock 도메인이 아니라 `mode = 'TEST_ONLY'`인 `tasks` 행입니다(migration 0006). `TaskService.create_test_run`만 그 mode를 쓰고, 어떤 요청 스키마도 `mode`나 idempotency key 필드를 갖지 않으며 CHECK가 project를 요구하고 key는 그 mode에만 허용합니다. `TASK_TRANSITIONS`는 그대로이고 `TEST_ONLY_EXTRA_TRANSITIONS`(`PENDING -> TESTING`, `TESTING -> COMPLETED`)는 그 mode에만 적용됩니다.
+* `WorkflowService.run_task`는 `(mode, state)`로 dispatch하며 test-only handler는 에이전트 step과 같은 `ensure_for_step`, `StepRunner`, tracked 명령, terminal proof를 provider 없이 씁니다. `release_on_terminal`은 이 mode에서 accepted baseline을 옮기지 않습니다.
+* 공개 표면(`routers/test_runs.py`, 얇음): `POST/GET /projects/{id}/test-runs`, `GET /test-runs/{id}`. 취소는 기존 endpoint입니다. 조회: `ReportService.test_run`, 보고서와 artifact 목록의 `not_applicable`, task 목록의 `?mode=`(기본 `WORKFLOW`).
+* 만료된 Human Gate: `Runner._cancel_expired_test_run_gates`(recovery pass)가 parking된 `TEST_ONLY` Task를 이유 `gate_expired`로 취소합니다. Task 행 잠금 아래에서 같은 approval, Task 상태, 대기 중인 request 부재를 다시 읽으며 approval은 읽기만 하고 잠그지 않습니다. `HumanGateService._decide_once`도 `TEST_ONLY`에 한해 Task 잠금 아래에서 다시 확인합니다. 새 lock 순서는 없습니다.
+* 알려진 간극: `create_test_run`은 `create_task`처럼 project 행 잠금 아래에서 project root를 검증하고 정책을 해석합니다(프로젝트 파일을 읽음). 엄격한 DB 전용 생성은 별도 결정입니다.
+
 ## 의사결정 기록
 
 | 결정 | 이유 |

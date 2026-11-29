@@ -103,6 +103,7 @@ sequenceDiagram
 - Creation is one short, DB-only transaction under the project row lock, so two calls cannot both create a run. The idempotency key is looked up first: the same key with the same meaning (project and test policy hash) returns that run again, in progress or finished; the same key with another meaning is 409 `IDEMPOTENCY_KEY_REUSED`. Otherwise a project with a non-terminal run answers 409 `TEST_RUN_ACTIVE`. The policy is always the project's own.
 - Bounded wait: a `TEST_ONLY` request that has already been deferred `TEST_RUN_MAX_DEFERS` (10) times ends `FAILED` with `PROJECT_BUSY` at the next busy answer instead of being requeued; a `WORKFLOW` Task keeps deferring without a limit.
 - Recovery differs in two places: a cancellation or a parked recovery of a `TEST_ONLY` Task re-enters at `TEST` (never `PLAN`), and the snapshot comparison of an interrupted or retried step is skipped, because a partly run build legitimately changes files. The project fingerprint at the end and the tracked-execution proof are the safety net ([09](09-recovery.md)).
+- A test run is started and read through `POST/GET /projects/{id}/test-runs` and `GET /test-runs/{id}`; its list is separate from `GET /tasks`, which omits `TEST_ONLY` unless `?mode=` asks ([11](11-task-lifecycle.md)). The recovery pass also cancels a test run parked on an expired Human Gate (`gate_expired`, [09](09-recovery.md)).
 
 ## Parallel dispatch
 

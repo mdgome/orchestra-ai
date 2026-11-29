@@ -73,11 +73,14 @@ Use nouns in the URI and express actions through the HTTP method. Errors always 
 | GET | `/projects` · `/projects/{id}` | |
 | PATCH | `/projects/{id}` | `name`, `status` (`ARCHIVED` returns 409 if there are unfinished Tasks), `test_policy` (omitted = unchanged, object = validated then replaced, `null` = removed; `null` for `name`/`status` is 422. Policy copies already made for existing Tasks are unaffected) |
 | GET/POST | `/projects/{id}/tasks` | List/create Tasks that share the Project Workspace (201, does not execute) |
+| POST | `/projects/{id}/test-runs` | A Project Test Run: runs the project's own test policy, no agent. Body: only `idempotency_key`. 202 new run, 200 replay (`replayed: true`); 409 `TEST_RUN_ACTIVE` / `IDEMPOTENCY_KEY_REUSED`; see *Project Test Runs* |
+| GET | `/projects/{id}/test-runs` | The project's test runs, newest first, paginated (`total`, `has_more`, `next_offset`) |
+| GET | `/test-runs/{id}` | One test run: result, process summary, next actions (404 if the task is not a test run) |
 | GET | `/projects/{id}/profile` | The active Project Profile version (see *Project Profiles*) |
 | GET/POST | `/projects/{id}/profile-versions` | List versions (newest first, paginated) / create **and activate** a new version: 201, or 200 `created: false` when identical to the active one |
 | GET | `/projects/{id}/diagnostics` | Read-only readiness check (see *Health and Diagnostics*); `?refresh=true` bypasses the 30 s cache (only complete results are cached) |
 | GET | `/health` | API liveness plus Runner readiness (see *Health and Diagnostics*) |
-| GET/POST | `/tasks` | POST only **creates** a PENDING task (201); it does not execute anything |
+| GET/POST | `/tasks` | POST only **creates** a PENDING task (201); it does not execute anything. GET takes `?mode=` (omitted = `WORKFLOW` only; `TEST_ONLY`, `ALL`; anything else 422) |
 | GET/PATCH | `/tasks/{id}` | The GET response includes the current lease, latest checkpoint, and any pending approvals |
 | POST | `/tasks/{id}/execution-requests` | 202. Stores the request; the Runner executes it. Idempotent while a request is pending |
 | POST | `/tasks/{id}/cancellation-requests` | 202. Records the request; marked CANCELLED only after CLI process termination is confirmed |
@@ -207,6 +210,7 @@ will succeed. Notes:
 * One diagnosis per project runs at a time and concurrent requests share it. File inspection runs in a worker thread
   with a best-effort timeout: a stalled filesystem cannot be interrupted, so the overall deadline is **not** a hard
   deadline. Such a worker keeps its slot until it really ends, and while it lives the file-derived items are `UNKNOWN`.
+* `CHANGE_TRACKING_MODE` says how the workspace is measured: `PASS` when git is used (a plain in-tree `.git` directory and a usable git), `WARN` when content hashing is used (no repository, a linked worktree or gitfile, an external git directory, no usable git; this is the decision `WORKSPACE_FINGERPRINT_V1` makes, not `git rev-parse --is-inside-work-tree`), `UNKNOWN` when it could not be decided in time. It never blocks. A client should ignore item codes it does not know.
 * `PROCESS_TRACKING` reports the process-tracking capability of the Runner (`PASS` supported; `WARN` on an unsupported
   platform, where tracked commands degrade to untracked; `FAIL` with `blocks_execution` when the self-test failed;
   `UNKNOWN` when it cannot be confirmed). When it is not supported, the item carries `blocks_features: ["TEST_RUN"]`.
@@ -214,6 +218,17 @@ will succeed. Notes:
   `reason_code`, severity, `blocks_execution`, `recommendation`, related execution/request ids, and for anomalies a bounded
   list); the item status is the highest severity of its causes. The checks changed, so `DIAGNOSTICS_POLICY_VERSION` is 2
   (part of the cache key).
+
+## Project Test Runs
+
+`POST /projects/{id}/test-runs` runs the project's own test policy on its shared Workspace and reports the result. It is an ordinary Task with `mode = TEST_ONLY` (`TaskOut.mode`): no Planner, Reviewer, Developer or Tester agent, session, prompt or provider is involved, and it uses the same Project write lock, `PROJECT_DIRTY` gate, tracked commands and cancellation as any Task. The request body takes only an optional `idempotency_key`; there is no way to send a command, path, environment, interpreter or policy.
+
+* A project has at most one active run. The same key and the same project policy replays the run (200, `replayed: true`, also after it finished); another key while one is active is 409 `TEST_RUN_ACTIVE`; the same key after the policy changed is 409 `IDEMPOTENCY_KEY_REUSED`.
+* A run **never moves the accepted baseline**. It is `CLEAN` afterwards only if the workspace is unchanged; a tracked file it changed or an untracked build product leaves the project `DIRTY_UNRESOLVED`, and the next Task or run asks for a decision.
+* The run waits for a busy project a bounded time (`PROJECT_BUSY`), and a run parked on a Human Gate that expired is cancelled by the Runner (`gate_expired`). Start a new run.
+* `GET /tasks` omits test runs unless `?mode=TEST_ONLY` or `?mode=ALL` is given. In `GET /tasks/{id}/report` and `/artifacts` the plan, design review, implementation and code review are `not_applicable` (listed, not "missing"), and `current_re_evaluation` has `applicable: false`, `all_met: null`.
+* In a workspace that is not a plain in-tree git repository (no repository, a linked worktree, a gitfile, an external git directory) the project is measured by content hashing, which cannot tell build output from your changes; diagnostics report this as the `WARN` item `CHANGE_TRACKING_MODE`. A run is still accepted.
+* Creating a run validates the project root and resolves the test policy under the project row lock, like creating a task; it is not a database-only operation. Verified on Windows only; real Maven/Gradle builds, a real CLI and POSIX were not run.
 
 ## Project Profiles
 

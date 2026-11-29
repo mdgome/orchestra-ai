@@ -158,6 +158,14 @@ tracked execution([05](05-development-testing_ko.md))은 별도 상태 기계가
 - **정체와 재평가 상태**: 연속 실패 pass는 sweeper를 `SWEEPER_STALLED`로 만들며(여전히 어떤 행도 건너뛰지 않음), sweeper 설정 오류는 이후 pass가 실패 위치를 지날 때까지 `SWEEPER_CONFIG_INVALID`로 표시됩니다([11](11-task-lifecycle_ko.md)).
 - 요청이 **적용되거나** 판정이 행을 입증한 뒤에도 Project는 `DIRTY_UNRESOLVED`이며, PROJECT_DIRTY gate의 `continue`만 `CLEAN`으로 되돌립니다.
 
+## 6. 만료된 Human Gate에서 대기하는 Test Run
+
+Human Gate(보통 `PROJECT_DIRTY`)에 parking된 Project Test Run은 아직 write lock이 없고, approval의 `valid_until`이 지나면 결정은 `Gone`을 반환하므로 아무것도 그 run을 끝내지 못합니다. `mode = TEST_ONLY`에 한해서만 recovery pass(`Runner._recover_rest`, idle 취소 다음)가 이런 Task를 idle 취소와 같은 경로로 이유 `gate_expired`와 함께 취소합니다. `WORKFLOW` Task는 건드리지 않습니다. 사용자는 새 run을 시작하며, parking된 run은 lock도 slot도 잡고 있지 않아 즉시 가능합니다.
+
+- 후보 선택은 가벼운 사전 검사입니다. 결정적 검사는 Task 행 잠금 아래에서 하며, Task가 아직 `WAITING_APPROVAL`인지, **같은 approval**이 아직 `PENDING`이고 만료되었는지(`now`를 다시 읽음), run이나 입증되지 않은 execution이 없는지, **대기 중인 execution request(예: `RESUME`)가 없는지**를 다시 읽습니다. 하나라도 어긋나면 아무것도 쓰지 않습니다. approval 행은 읽기만 하고 잠그지 않으므로 sweep은 lock 순서를 추가하지 않습니다(결정은 approval, task 순으로 잠급니다).
+- 새 결정도 Task 잠금 아래에서 다시 확인합니다(`TEST_ONLY`에 한해): Task가 아직 `WAITING_APPROVAL`이고 gate가 아직 `PENDING`이며 만료되지 않았어야 하고, 아니면 아무것도 쓰지 않고 `Gone`입니다. 먼저 커밋된 결정은 `RESUME`을 유지하고, 취소가 먼저 커밋되었다면 늦은 결정은 Task, approval, request 어느 것도 바꾸지 않습니다. 이미 저장된 동일한 결정의 재생은 그대로 됩니다(200).
+- 중단되거나 retry되는 test step의 recovery는 snapshot 비교를 건너뜁니다(일부만 실행된 빌드가 파일을 바꾸는 것은 정상). 종료 보고가 없는 명령은 snapshot과 무관하게 재실행을 계속 막고(`a CLI execution is still not proven terminated`) gate만 엽니다. `WORKFLOW`의 판정은 그대로입니다.
+
 ## 현재 구현 제한
 
 - tracked execution 복구의 검증 범위: Windows에서 실제 Job Object와 실제 자식 프로세스(`tests/unit/test_windows_job.py`, `tests/integration_pg/test_never_ran_crash_points.py`, `tests/integration_pg/test_tracked_services.py`)와, classifier·sweeper·risk worker·takeover 규칙은 내장 PostgreSQL로 **검증됨**. POSIX 정책은 코드에만 존재합니다. POSIX에서는 tracked 행이 기록되지 않고, `UNSUPPORTED_PLATFORM`은 untracked 실행으로 degrade하며, `UNKNOWN`/`UNAVAILABLE`은 fail-closed입니다. POSIX 런타임 동작은 **검증하지 않았습니다**. **검증하지 않은 것**: POSIX 런타임, 실제 Gradle/Maven 빌드, 실제 CLI E2E, 무작위 race stress, EXPLAIN/generic plan, 실제 deadlock 테스트.

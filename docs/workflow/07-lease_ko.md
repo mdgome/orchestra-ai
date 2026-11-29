@@ -119,6 +119,8 @@ sequenceDiagram
 - `WAITING_APPROVAL`에 들어가면 CLI와 Task Lease는 반환하지만 Project write lock은 유지합니다. 아직 정리되지 않은 Workspace 변경이 있을 수 있기 때문입니다 ([08](08-human-gate_ko.md), [11](11-task-lifecycle_ko.md)).
 - 소유자 Task의 Lease가 만료되어도 Project lock을 자동으로 풀지 않습니다. 불확실한 실행은 기존 `UNCERTAIN` → RECOVERY 경로가 판단합니다.
 
+Project Test Run도 변경 step과 같은 Project write lock을 요청하며(빌드를 하고 JUnit 출력을 쓰므로) 그 lock으로 `WORKFLOW` Task와 직렬화됩니다. lock을 얻기 전에 Human Gate에서 parking된 run은 lock을 갖고 있지 않으므로 만료된 gate를 취소해도 해제할 것이 없습니다([09](09-recovery_ko.md)).
+
 ## Lock과 함께 기록하는 Task baseline
 
 `ProjectLockService._acquire_once`는 project 행 lock을 잡고 proof의 `project_id`, owner, `write_epoch`를 다시 검증한 뒤

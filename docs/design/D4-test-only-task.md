@@ -7,7 +7,7 @@ Korean translation: [D4-test-only-task_ko.md](D4-test-only-task_ko.md)
 > **Prerequisite:** [process-lifecycle-hardening.md](process-lifecycle-hardening.md) (B2). **E must not be implemented before B2 is implemented, verified and re-reviewed, and before this document is approved.**
 > D5 (`sys.executable` stays), D6 (fail-fast stays) and F (not started) are unchanged. Facts were read from the working tree; anything not verified is marked **(unverified)**.
 > **Revision 3.1.** Re-verified against the working tree after B2 landed (HEAD `2f7da7f`). The corrections and the one addition are listed in §16. Still a proposal: not approved, not implemented.
-> **Implementation status.** E1 (the internal TEST_ONLY path, see [E1-implementation-plan_ko.md](E1-implementation-plan_ko.md)) is implemented; E2 (public endpoints, report/artifact `NOT_APPLICABLE`, the diagnostics warning, the gate-expiry sweep, the remaining workflow docs) is not.
+> **Implementation status.** E1 (the internal TEST_ONLY path, see [E1-implementation-plan_ko.md](E1-implementation-plan_ko.md)) and E2 (public endpoints, report/artifact `NOT_APPLICABLE`, the diagnostics item `CHANGE_TRACKING_MODE`, the gate-expiry sweep, the workflow docs; see [E2-implementation-plan_ko.md](E2-implementation-plan_ko.md)) are implemented. **Correction found while implementing E2:** several places below say creation is "DB-only". `create_test_run` validates the project root and resolves the test policy (it reads project files) under the project row lock, exactly like `create_task`; E2 keeps that and a strictly database-only creation remains a separate decision.
 
 ## 1. Decision and why (d)
 
@@ -150,7 +150,7 @@ An approval is valid for a bounded time; a new decision after `valid_until` rais
 `POST /projects/{id}/test-runs` → **202** with `ProjectTestRunOut` (the run id is the Task id; `TestRunOut` already exists in `app/schemas/reports.py` for the report's tests section, so the new schema needs another name).
 
 - Body: `{"idempotency_key": str|null}` only. No command, args, env, path, interpreter or policy override: the Task's `test_policy` is the project's (or its preset resolved at creation, as `create_task` does).
-- Transaction (one, short, DB-only): `ProjectRepository.lock(project_id)` (`FOR UPDATE`, the same lock `create_task` and archive use) → `status == ACTIVE` else 409 → idempotency lookup → active-run check → insert `Task(mode=TEST_ONLY, …)` + `StateTransition(created)` + `ExecutionRequest(START, PENDING)` (the two inserts that `create_task` and `request_execution` do separately today are done together). **No fingerprint, no file access, no process, no lock held across anything slow** (the test-policy resolution reads the project root as `create_task` does today; this is the existing behaviour).
+- Transaction (one, short, DB-only): `ProjectRepository.lock(project_id)` (`FOR UPDATE`, the same lock `create_task` and archive use) → `status == ACTIVE` else 409 → idempotency lookup → active-run check → insert `Task(mode=TEST_ONLY, …)` + `StateTransition(created)` + `ExecutionRequest(START, PENDING)` (the two inserts that `create_task` and `request_execution` do separately today are done together). **No fingerprint, no process and no slow work under the lock besides the project-root validation and test-policy resolution, which read project files exactly as `create_task` does today** (so the transaction is short but not strictly database-only).
 - Idempotency (the key is looked up **first**, before the active-run check):
 
 | Request | Response |

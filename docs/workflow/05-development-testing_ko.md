@@ -73,6 +73,10 @@ Test Policy는 Orchestrator가 소유하며 Agent가 바꿀 수 없습니다(해
 - 테스트 약화 신호(필수 테스트 ID 감소 등)는 `test_signals`로 Code Reviewer에게 전달됩니다.
 - Gate에서 재개되는 경로는 [08](08-human-gate_ko.md)을 참고하십시오.
 
+### Project Test Run (에이전트 없음)
+
+Project Test Run([11](11-task-lifecycle_ko.md))은 Tester step과 같은 Orchestrator 테스트 정책과 같은 tracked 명령을 실행하지만 Tester 에이전트, session, prompt, provider가 없습니다. `TEST` step은 Orchestrator 자신의 결과를 기록합니다(`agent_summary`는 비어 있음). run은 코드를 바꾸려는 것이 아니며, 남긴 파일이 project를 `CLEAN`으로 끝낼지 `DIRTY_UNRESOLVED`로 끝낼지를 정합니다([11](11-task-lifecycle_ko.md)).
+
 ## 2. Code Review, Definition of Done 및 개선·재계획
 
 테스트가 통과한 뒤의 Code Review 판정과 그 결과에 따른 COMPLETED / 개선 / 재계획 / FAILED 경로입니다. 최초 실행은 iteration 0이며, 개선은 최대 `max_workflow_iterations`(기본 3)회입니다.

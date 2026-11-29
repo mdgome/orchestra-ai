@@ -178,6 +178,14 @@ only when the CLI explicitly reports it does not exist; timeouts and transient e
   a slot when the worker ends; a timeout opens a cooldown for `verify_workspace`.
 * `lock_consistency` (DB, before/after) and `workspace_consistency` (files, two measurements) are separate fields.
 
+## Project test runs (`mode = TEST_ONLY`)
+
+* A test run is a `tasks` row with `mode = 'TEST_ONLY'` (migration 0006), not a new table or a new lock domain. `TaskService.create_test_run` is the only writer of that mode; no request schema has a `mode` or an idempotency key field, and CHECKs require a project for it and allow the key only on it. `TASK_TRANSITIONS` is unchanged; `TEST_ONLY_EXTRA_TRANSITIONS` (`PENDING -> TESTING`, `TESTING -> COMPLETED`) apply only to it.
+* `WorkflowService.run_task` dispatches by `(mode, state)`; the test-only handlers use the same `ensure_for_step`, `StepRunner`, tracked commands and terminal proof as an agent step, with no provider. `release_on_terminal` never moves the accepted baseline for it.
+* Public surface (`routers/test_runs.py`, thin): `POST/GET /projects/{id}/test-runs`, `GET /test-runs/{id}`; cancellation is the ordinary endpoint. Reading: `ReportService.test_run`, `not_applicable` sections in the report and artifact list, `?mode=` on the task lists (default `WORKFLOW`).
+* Expired Human Gate: `Runner._cancel_expired_test_run_gates` (recovery pass) cancels a parked `TEST_ONLY` task with the reason `gate_expired`. Under the Task row lock it re-reads the same approval, the task state and the absence of a queued request; the approval is read, not locked. `HumanGateService._decide_once` re-checks under the Task lock for `TEST_ONLY` only. No new lock order.
+* Known gap: `create_test_run` validates the project root and resolves the policy (it reads project files) under the project row lock, like `create_task`. A strictly database-only creation is a separate decision.
+
 ## Decision log
 
 | Decision | Why |

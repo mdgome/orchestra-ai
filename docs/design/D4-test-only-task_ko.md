@@ -7,7 +7,7 @@
 > **선행 조건:** [process-lifecycle-hardening_ko.md](process-lifecycle-hardening_ko.md)(B2). **B2의 구현·검증·재검토와 이 문서의 승인 전에는 E를 구현하지 않는다.**
 > D5(`sys.executable` 유지), D6(fail-fast 유지), F(미착수)는 변하지 않는다. 사실은 작업 트리에서 읽었으며 확인하지 못한 항목은 **(미확인)** 으로 표시한다.
 > **개정 3.1.** B2 반영 후 작업 트리(HEAD `2f7da7f`)를 다시 읽어 확인했다. 정정 사항과 추가 한 가지는 §16에 있다. 여전히 설계안이며 미승인, 미구현이다.
-> **구현 상태.** E1(내부 TEST_ONLY 경로, [E1-implementation-plan_ko.md](E1-implementation-plan_ko.md) 참조)은 구현되었고, E2(공개 endpoint, 리포트/artifact의 `NOT_APPLICABLE`, diagnostics 경고, gate 만료 sweep, 나머지 workflow 문서)는 구현되지 않았다.
+> **구현 상태.** E1(내부 TEST_ONLY 경로, [E1-implementation-plan_ko.md](E1-implementation-plan_ko.md) 참조)과 E2(공개 endpoint, 리포트/artifact의 `NOT_APPLICABLE`, diagnostics 항목 `CHANGE_TRACKING_MODE`, gate 만료 sweep, workflow 문서; [E2-implementation-plan_ko.md](E2-implementation-plan_ko.md) 참조)는 구현되었다. **E2 구현 중 발견한 정정:** 아래 여러 곳이 생성을 "DB 전용"이라고 쓴다. `create_test_run`은 `create_task`와 똑같이 project 행 잠금 아래에서 project root를 검증하고 테스트 정책을 해석한다(프로젝트 파일을 읽는다). E2는 이를 유지하며 엄격한 DB 전용 생성은 별도 결정으로 남는다.
 
 ## 1. 결정과 (d)를 택한 이유
 
@@ -150,7 +150,7 @@ approval에는 유효 기간이 있고 `valid_until` 이후의 새 결정은 `Go
 `POST /projects/{id}/test-runs` → **202**, `ProjectTestRunOut`(run id는 Task id. `TestRunOut`은 리포트의 tests 섹션용으로 `app/schemas/reports.py`에 이미 있어 새 schema는 다른 이름이 필요하다).
 
 - body: `{"idempotency_key": str|null}`뿐. 명령, 인자, 환경, 경로, interpreter, policy override 없음. Task의 `test_policy`는 project의 것(또는 `create_task`처럼 생성 시 해석한 preset)이다.
-- transaction(하나, 짧고, DB 전용): `ProjectRepository.lock(project_id)`(`FOR UPDATE`, `create_task`와 archive가 쓰는 같은 lock) → `status == ACTIVE` 아니면 409 → 멱등 조회 → 활성 run 검사 → `Task(mode=TEST_ONLY, …)` + `StateTransition(created)` + `ExecutionRequest(START, PENDING)` INSERT(현재 `create_task`와 `request_execution`이 따로 하는 두 INSERT를 함께 수행). **fingerprint 없음, 파일 접근 없음, 프로세스 없음, 느린 작업 동안 lock을 쥐지 않음**(test-policy 해석이 `create_task`처럼 project root를 읽는 것은 현재 동작 그대로).
+- transaction(하나, 짧고, DB 전용): `ProjectRepository.lock(project_id)`(`FOR UPDATE`, `create_task`와 archive가 쓰는 같은 lock) → `status == ACTIVE` 아니면 409 → 멱등 조회 → 활성 run 검사 → `Task(mode=TEST_ONLY, …)` + `StateTransition(created)` + `ExecutionRequest(START, PENDING)` INSERT(현재 `create_task`와 `request_execution`이 따로 하는 두 INSERT를 함께 수행). **fingerprint 없음, 프로세스 없음, project root 검증과 테스트 정책 해석(`create_task`와 똑같이 프로젝트 파일을 읽음)을 빼면 lock 아래의 느린 작업 없음**(따라서 transaction은 짧지만 엄격한 DB 전용은 아니다).
 - 멱등성(키 조회가 활성 run 검사보다 **먼저**):
 
 | 요청 | 응답 |

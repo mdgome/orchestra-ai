@@ -119,6 +119,8 @@ A Task belonging to a project additionally carries a Project write lock (`projec
 - Upon entering `WAITING_APPROVAL`, the CLI and Task Lease are returned, but the Project write lock is retained, because there may be Workspace changes that have not yet been cleaned up ([08](08-human-gate.md), [11](11-task-lifecycle.md)).
 - Even if the owning Task's Lease expires, the Project lock is not automatically released. Uncertain executions are judged through the existing `UNCERTAIN` → RECOVERY path.
 
+A Project Test Run asks for the same Project write lock as a changing step (it builds and writes JUnit output) and is serialized with `WORKFLOW` Tasks by it. A run parked on a Human Gate before it acquired the lock holds none, so an expired gate can be cancelled without releasing anything ([09](09-recovery.md)).
+
 ## Task Baseline Written with the Lock
 
 `ProjectLockService._acquire_once` takes the project row lock, re-validates the proof's `project_id`, owner and `write_epoch`, then calls `set_owner(..., expected_epoch=proof.write_epoch)` (it returns the epoch it produced, `acquired_epoch = proof_epoch + 1`) and inserts the `task_baselines` row **in the same transaction**. The measurement before it is: fingerprint, Changes manifest (HEAD, dirty paths), fingerprint again; two different fingerprints are a stale measurement (`FingerprintProofStale`, existing bounded retry). A fingerprint that cannot be measured keeps the fail-closed path; a manifest failure only makes the row `UNAVAILABLE` with a reason. On re-entry by the same owner the lock is never READY without a baseline row (see 09-recovery).

@@ -195,6 +195,15 @@ flowchart TD
 
 모두 충족하면 `COMPLETED`입니다. 아니면 Task는 `FAILED`이고 `failure_reason`은 처음 충족하지 못한 조건이며 순서는 `TEST_POLICY_CHANGED`, `CANCEL_REQUESTED`, `TESTS_TIMEOUT`, `TESTS_FAILED`(성공하지 못한 명령 또는 실패한 테스트), `NO_JUNIT`, `TOO_FEW_TESTS`입니다. 바쁜 project를 너무 오래 기다린 run은 `PROJECT_BUSY`로 `FAILED`가 됩니다([03](03-task-runner_ko.md)). 입증되지 않은 프로세스 트리는 실패 사유가 아니라 fail-closed입니다. 실패한 테스트 실행은 개선 루프로 재시도되지 않습니다. 개선할 것이 없으므로 `RETRYING`에 들어가지 않습니다.
 
+### test run 시작과 조회 (공개 API)
+
+- `POST /projects/{id}/test-runs`는 test run을 기록하고 **202**(새 run) 또는 **200**(`replayed: true`: 같은 `idempotency_key`와 같은 의미의 요청이 이미 만든 run, 끝났든 아니든)을 반환합니다. body는 `idempotency_key`만 받고 다른 필드는 422이므로 명령, 경로, 환경, interpreter, 정책을 보낼 수 없습니다. key는 응답에 다시 나오지 않습니다. project당 활성 run은 하나입니다. 활성 run이 있는데 다른 key를 보내면 409 `TEST_RUN_ACTIVE`(활성 run의 id 포함), 같은 key인데 project 정책이 바뀌었으면 409 `IDEMPOTENCY_KEY_REUSED`, `ARCHIVED` project는 409입니다. 생성은 기록만 하고 실행은 Runner가 하며, 취소는 기존 `POST /tasks/{id}/cancellation-requests`입니다.
+- `GET /projects/{id}/test-runs`는 project의 run을 최신순으로 나열합니다(`total`, `has_more`, `next_offset`은 모두 같은 필터 기준). `GET /test-runs/{id}`는 run 하나를 보여 줍니다: 저장된 결과, 명령 실행 요약(개수만, pid나 프로세스 식별자 없음), 다음 행동. test run이 아닌 Task는 404입니다.
+- `GET /tasks`와 `GET /projects/{id}/tasks`는 `?mode=`를 받습니다. 생략하면 `WORKFLOW`만 반환하므로 기존 client는 test run을 보지 않습니다. `TEST_ONLY`와 `ALL`은 명시적으로 선택하고, 그 밖의 값은 422입니다. 필터는 쿼리 안에 있으므로 `limit`/`offset`은 필터된 집합 위에서 동작합니다. `TaskOut`에 필드 `mode`가 추가되었습니다(additive).
+- 보고서와 artifact 목록에서 test run에는 plan, design review, implementation, code review가 없습니다. 이들은 `not_applicable` / `not_applicable_kinds`에 나열됩니다(누락이나 실패가 아니라 데이터). `current_re_evaluation`은 `applicable: false`, `all_met: null`입니다. workflow의 Definition of Done을 호출하지 않으며 run을 판정한 조건은 저장되지 않아 재평가할 것이 없습니다(OpenAPI에서 `all_met`은 `bool | null`이고 workflow Task에서는 항상 bool). `historical_completion`은 저장된 전이를 `conditions: "UNKNOWN"`으로 그대로 보여 줍니다. 끝난 run의 `next_actions`는 `tests`와 새 `POST /projects/{id}/test-runs`를 가리킵니다.
+- 만료된 Human Gate에서 대기 중인 run은 Runner의 recovery pass가 취소합니다([09](09-recovery_ko.md)). 새 run을 시작하십시오.
+- 진단 항목 `CHANGE_TRACKING_MODE`는 workspace를 git으로 측정하는지 content hash로 측정하는지(fingerprint가 내리는 것과 같은 결정)를 알려 줍니다. content hash는 test run의 빌드 산출물과 사용자의 변경을 구별하지 못하므로 `WARN`(실행을 막지 않음)이고, run이 `DIRTY_UNRESOLVED`로 끝날 수 있습니다.
+
 ## 결과 읽기: 산출물과 보고서
 
 `GET /tasks/{id}/artifacts`, `GET /tasks/{id}/artifacts/{artifact_id}`, `GET /tasks/{id}/report`는 이미 저장된 데이터를 읽을 뿐이며 에이전트, 명령, LLM을 실행하지 않고 아무것도 쓰지 않습니다. `COMPLETED`는 오케스트레이터의 완료 조건을 충족했다는 뜻이지 결과가 인수·merge·배포되었다는 뜻이 아닙니다. 저장된 COMPLETED 전이는 `historical_completion`으로 보이며(그 시점의 Definition-of-Done 상세는 저장된 적이 없어 `UNKNOWN`), `current_re_evaluation`은 같은 조건을 지금 평가하고(`check_definition_of_done`의 근거 함수인 `evaluate_definition_of_done`) 과거 완료를 확인하거나 취소하지 않습니다. 모든 산출물에서 세 카운터(`plan_revision`, `workflow_iteration`, `step_attempt`)는 분리되어 있습니다.
@@ -242,4 +251,4 @@ flowchart TD
 
 - Completion Checker는 미종료 Execution을 별도 쿼리로 검사하지 않습니다. 위 세 묶음의 검사가 전부입니다.
 - Event Bus는 단일 프로세스 in-memory입니다. Runner와 다른 프로세스에서 발행된 이벤트는 전달되지 않을 수 있으며 REST 조회로 확인해야 합니다.
-- `TEST_ONLY` Task(Project Test Run)는 내부 서비스 경로(`TaskService.create_test_run`)로만 존재합니다. 공개 endpoint는 아직 없고, 보고서와 artifact 목록은 이 Task에서 plan, review, profile 항목을 아직 `해당 없음`으로 표시하지 않습니다. Windows에서만 검증했으며 tracked 명령의 POSIX 런타임과 실제 Maven/Gradle 빌드는 실행하지 않았습니다.
+- `TEST_ONLY` Task(Project Test Run)는 `TaskService.create_test_run`만 만들며(`POST /projects/{id}/test-runs`가 호출) 생성 시 project root 검증과 테스트 정책 해석을 `create_task`와 똑같이 project 행 잠금 아래에서 수행합니다. 데이터베이스만 쓰는 작업이 아닙니다. Windows에서만 검증했으며 tracked 명령의 POSIX 런타임, 실제 Maven/Gradle 빌드, 실제 CLI는 실행하지 않았습니다. `GET /tasks/{id}/changes`는 부산물 파일이 있는 종료된 run으로 확인했고 큰 workspace로는 확인하지 않았으며 그 응답 크기 축소 방식은 그대로입니다.

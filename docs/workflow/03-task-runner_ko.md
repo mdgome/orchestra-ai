@@ -103,6 +103,7 @@ sequenceDiagram
 - 생성은 project 행 lock 아래의 짧은 DB 전용 트랜잭션 하나이므로 두 호출이 모두 run을 만들 수 없습니다. idempotency key를 먼저 조회합니다. 같은 key와 같은 의미(project와 테스트 정책 hash)는 진행 중이든 끝났든 그 run을 다시 돌려주고, 같은 key에 다른 의미면 409 `IDEMPOTENCY_KEY_REUSED`입니다. 그 밖에 non-terminal run이 있는 project는 409 `TEST_RUN_ACTIVE`를 답합니다. 정책은 항상 project 자신의 것입니다.
 - 대기 상한: 이미 `TEST_RUN_MAX_DEFERS`(10)번 defer된 `TEST_ONLY` 요청은 다음 busy 응답에서 requeue되지 않고 `PROJECT_BUSY`로 `FAILED`가 됩니다. `WORKFLOW` Task는 상한 없이 계속 defer합니다.
 - Recovery는 두 곳이 다릅니다. `TEST_ONLY` Task의 취소나 parked recovery는 `PLAN`이 아니라 `TEST`로 재진입하고, 중단되거나 retry되는 step의 snapshot 비교는 건너뜁니다. 일부만 실행된 빌드가 파일을 바꾸는 것이 정상이기 때문입니다. 마지막 project fingerprint와 tracked 실행 증명이 안전망입니다([09](09-recovery_ko.md)).
+- test run은 `POST/GET /projects/{id}/test-runs`와 `GET /test-runs/{id}`로 시작하고 조회합니다. 목록은 `GET /tasks`와 분리되어 있으며 `GET /tasks`는 `?mode=`가 요청하지 않는 한 `TEST_ONLY`를 생략합니다([11](11-task-lifecycle_ko.md)). recovery pass는 만료된 Human Gate에서 대기하는 test run도 취소합니다(`gate_expired`, [09](09-recovery_ko.md)).
 
 ## 병렬 dispatch
 

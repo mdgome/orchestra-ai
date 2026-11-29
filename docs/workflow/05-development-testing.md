@@ -73,6 +73,10 @@ The Test Policy is owned by the Orchestrator and cannot be changed by the Agent 
 - Test-weakening signals (such as a decrease in required test IDs) are passed to the Code Reviewer via `test_signals`.
 - For paths resumed from a Gate, see [08](08-human-gate.md).
 
+### Project Test Run (no agent)
+
+A Project Test Run ([11](11-task-lifecycle.md)) runs the same Orchestrator test policy and the same tracked commands as the Tester step, but there is no Tester agent, no session, no prompt and no provider: the `TEST` step records the Orchestrator's own result (`agent_summary` is empty). Nothing here makes a run change code on purpose; any file it leaves behind decides whether the project ends `CLEAN` or `DIRTY_UNRESOLVED` ([11](11-task-lifecycle.md)).
+
 ## 2. Code Review, Definition of Done, and Improvement/Replanning
 
 Covers the Code Review verdict after tests pass, and the resulting COMPLETED / improvement / replan / FAILED paths. The initial run is iteration 0, and improvement iterations run up to `max_workflow_iterations` (default 3) times.
