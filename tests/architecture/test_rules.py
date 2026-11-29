@@ -72,7 +72,9 @@ def test_expected_resource_endpoints_exist():
                          ("/tasks/{task_id}/execution-requests", "post"),
                          ("/tasks/{task_id}/cancellation-requests", "post"),
                          ("/tasks/{task_id}/executions", "get"), ("/approvals/{approval_id}/decisions", "post"),
-                         ("/conversations", "post"), ("/conversations/{conversation_id}/messages", "post")]:
+                         ("/conversations", "post"), ("/conversations/{conversation_id}/messages", "post"),
+                         ("/projects/{project_id}/test-runs", "post"), ("/projects/{project_id}/test-runs", "get"),
+                         ("/test-runs/{task_id}", "get")]:
         assert method in paths[path], (method, path)
     # the verb-style URIs from the original draft must not exist
     for banned in ("/tasks/{task_id}/resume", "/tasks/{task_id}/cancel", "/tasks/create"):

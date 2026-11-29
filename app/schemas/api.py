@@ -227,6 +227,38 @@ class TaskOut(_Out):
     updated_at: datetime
 
 
+class TestRunCreate(BaseModel):
+    """The ONLY thing a client may send: no command, argument, environment, path, interpreter or policy."""
+    __test__ = False
+    model_config = ConfigDict(extra="forbid")
+    idempotency_key: str | None = None
+
+
+class ProjectTestRunOut(_Out):
+    """A Project Test Run (a task with mode TEST_ONLY). The idempotency key is never echoed."""
+    __test__ = False
+    id: uuid.UUID
+    project_id: uuid.UUID
+    mode: str
+    status: str
+    replayed: bool = False                  # true: an earlier request with the same key and meaning already created this run
+    failure_reason: str | None = None
+    cancel_requested_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProjectTestRunListOut(_Out):
+    __test__ = False
+    items: list[ProjectTestRunOut]
+    total: int                              # every test run of the project that matches the filters
+    returned: int
+    has_more: bool
+    next_offset: int | None
+    limit: int
+    offset: int
+
+
 class TaskDetailOut(TaskOut):
     lease: LeaseOut | None = None
     checkpoint: CheckpointOut | None = None
@@ -322,6 +354,18 @@ class DecisionOut(_Out):
     selected_option: str | None = None
     rationale: str | None = None
     decided_at: datetime
+
+
+def build_test_run(task, replayed: bool = False) -> ProjectTestRunOut:
+    """Presentation mapping only."""
+    return ProjectTestRunOut.model_validate(task).model_copy(update={"replayed": replayed})
+
+
+def build_test_run_list(tasks, total: int, limit: int, offset: int) -> ProjectTestRunListOut:
+    items = [build_test_run(t) for t in tasks]
+    end = offset + len(items)
+    return ProjectTestRunListOut(items=items, total=total, returned=len(items), has_more=end < total,
+                                 next_offset=end if end < total else None, limit=limit, offset=offset)
 
 
 def build_task_detail(detail) -> TaskDetailOut:

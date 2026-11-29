@@ -227,6 +227,14 @@ class TaskService:
             return await TaskRepository(s).list(status=status, limit=limit, offset=offset, project_id=project_id,
                                                 mode=task_mode)
 
+    async def list_test_runs(self, project_id: uuid.UUID, status: str | None, limit: int, offset: int
+                             ) -> tuple[list[Task], int]:
+        """The project's Project Test Runs (TEST_ONLY tasks), newest first, with the total of the same filters."""
+        async with self.db.transaction() as s:
+            if await ProjectRepository(s).get(project_id) is None:
+                raise NotFound("project not found")
+            return await TaskRepository(s).test_runs_page(project_id, status=status, limit=limit, offset=offset)
+
     async def update_task(self, task_id: uuid.UUID, *, requirements: str | None = None,
                           limits: dict | None = None) -> Task:
         async with self.db.transaction() as s:

@@ -117,6 +117,17 @@ class TaskRepository:
         return (await self.s.execute(select(Task).where(
             Task.project_id == project_id, Task.idempotency_key == key))).scalar_one_or_none()
 
+    async def test_runs_page(self, project_id: uuid.UUID, *, status: str | None, limit: int, offset: int
+                             ) -> tuple[list[Task], int]:
+        """One page (newest first) of the project's TEST_ONLY tasks and the total number matching the SAME filters."""
+        where = [Task.project_id == project_id, Task.mode == "TEST_ONLY"]
+        if status:
+            where.append(Task.status == status)
+        total = (await self.s.execute(select(func.count()).select_from(Task).where(*where))).scalar() or 0
+        rows = await self.s.execute(select(Task).where(*where).order_by(Task.created_at.desc(), Task.id)
+                                    .limit(limit).offset(offset))
+        return list(rows.scalars()), total
+
     async def active_test_run(self, project_id: uuid.UUID, terminal: tuple[str, ...]) -> Task | None:
         """A non-terminal TEST_ONLY Task of the project (oldest first), if any."""
         return (await self.s.execute(select(Task).where(

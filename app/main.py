@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from app.config import Settings, get_settings
 from app.container import Container, build_container
 from app.providers.preflight import check_installed_cli, scan_all_settings
-from app.routers import approvals, conversations, events, projects, reports, tasks
+from app.routers import approvals, conversations, events, projects, reports, tasks, test_runs
 from app.services.runner import RunnerAlreadyActive
 from app.services.runtime_status import StartupOutcome
 from app.validation.error_handlers import register_error_handlers
@@ -98,6 +98,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     app.include_router(projects.router)
     app.include_router(tasks.router)
     app.include_router(reports.router)
+    app.include_router(test_runs.router)
     app.include_router(approvals.router)
     app.include_router(events.router)
 
