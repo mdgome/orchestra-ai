@@ -11,7 +11,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Database
-from app.models.states import ApprovalType, StepState, TaskState
+from app.models.states import ApprovalType, StepState, TaskMode, TaskState
 from app.models.tables import Approval, ApprovalDecision, ExecutionRequest, Task, TaskStep
 from app.repositories.approval_repository import ApprovalRepository, ExecutionRequestRepository
 from app.repositories.task_repository import TaskRepository
@@ -185,6 +185,10 @@ class HumanGateService:
             if approval.valid_until <= now:
                 raise Gone("approval expired")
             task = await TaskRepository(s).lock(approval.task_id)
+            if task.mode == str(TaskMode.TEST_ONLY) and not self._still_decidable(task, approval):
+                # a Project Test Run whose gate expired may have been cancelled by the expiry sweep while this decision waited
+                # for the task lock: nothing has been written yet, so refusing here leaves task, approval and requests untouched
+                raise Gone("approval expired")
             if approval.basis != await current_basis(s, task):
                 raise StaleBasis("the plan/requirements/decisions changed after this approval was requested",
                                  {"approval_basis": approval.basis})
@@ -201,6 +205,11 @@ class HumanGateService:
             await self._apply(s, repo, approval, task, row, prepared, requested_by)   # (4) effects, same transaction
             stored = await repo.get_decision(approval_id)
             return DecisionOutcome(stored, created=True)
+
+    def _still_decidable(self, task: Task, approval: Approval) -> bool:
+        """Under the task row lock (a NEW decision only): the task still waits on this gate and the gate is still open."""
+        return (TaskState(task.status) is TaskState.WAITING_APPROVAL and approval.status == "PENDING"
+                and approval.valid_until > self._now())
 
     async def _apply(self, s: AsyncSession, repo: ApprovalRepository, approval: Approval, task: Task,
                      decision: ApprovalDecision, prepared=None, requested_by: str | None = None) -> None:

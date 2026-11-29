@@ -28,9 +28,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection, async_sessionmaker
 
 from app.db import Database
 from app.infra.process_control import platform_supports_tracking, run_tracking_self_test
-from app.models.states import ApprovalType, StepState, TaskState, TERMINAL_TASK_STATES
-from app.models.tables import ExecutionRequest, Task
-from app.repositories.approval_repository import ExecutionRequestRepository
+from app.models.states import ApprovalType, StepState, TaskMode, TaskState, TERMINAL_TASK_STATES
+from app.models.tables import Approval, ExecutionRequest, Task
+from app.repositories.approval_repository import ApprovalRepository, ExecutionRequestRepository
 from app.repositories.runtime_capability_repository import RuntimeCapabilityRepository
 from app.repositories.task_repository import TaskRepository
 from app.services.background_supervisor import (
@@ -1354,6 +1354,7 @@ class Runner:
         if startup:
             await self._await_first_sweep(generation)
         summary["cancelled"] = await self._cancel_idle_tasks()
+        summary["expired_gates"] = await self._cancel_expired_test_run_gates()
         summary["reconciled"] = await self.workflow.locks.reconcile()    # write locks left by finished tasks
         if summary["requeued"]:
             self.notify()
@@ -1375,12 +1376,49 @@ class Runner:
             done += await self._cancel_one_idle(task_id)
         return done
 
-    async def _cancel_one_idle(self, task_id: uuid.UUID) -> int:
+    async def _cancel_expired_test_run_gates(self) -> int:
+        """A Project Test Run parked on a Human Gate whose approval has expired can never be decided (the decision answers
+        Gone), so it would wait forever. Only a TEST_ONLY task is ended here (a workflow task is not touched), through the
+        same idle-cancel path, with the reason `gate_expired`. The user starts a new run; a parked run holds no write lock."""
+        now = self._now()
+        async with self.db.transaction() as s:
+            repo = TaskRepository(s)
+            rows = (await s.execute(
+                select(Task.id, Approval.id).join(Approval, Approval.task_id == Task.id)
+                .where(Task.mode == str(TaskMode.TEST_ONLY), Task.status == str(TaskState.WAITING_APPROVAL),
+                       Approval.status == "PENDING", Approval.valid_until <= now)
+                .order_by(Task.created_at, Approval.created_at))).all()
+            candidates: dict[uuid.UUID, uuid.UUID] = {}
+            for task_id, approval_id in rows:
+                if (task_id not in candidates and await repo.running_run(task_id) is None
+                        and not await repo.unterminated_executions(task_id)):
+                    candidates[task_id] = approval_id      # cheap pre-check; the decisive one is under the task lock
+        done = 0
+        for task_id, approval_id in candidates.items():
+            done += await self._cancel_one_idle(task_id, reason="gate_expired", expired_approval_id=approval_id)
+        return done
+
+    async def _gate_still_expired(self, s, task: Task, approval_id: uuid.UUID) -> bool:
+        """Under the task row lock: is it STILL true that this task waits on that very approval and it has expired, with
+        nothing queued for the task? The approval row is only READ here, never locked (a decision locks approval then task;
+        locking it here would add a lock order). A decision committed in between shows up as DECIDED with a RESUME."""
+        if task.mode != str(TaskMode.TEST_ONLY) or TaskState(task.status) is not TaskState.WAITING_APPROVAL:
+            return False
+        approval = await ApprovalRepository(s).get(approval_id)
+        if (approval is None or approval.task_id != task.id or approval.status != "PENDING"
+                or approval.valid_until > self._now()):
+            return False
+        return await ExecutionRequestRepository(s).open_for_task(task.id) is None
+
+    async def _cancel_one_idle(self, task_id: uuid.UUID, *, reason: str = "cancelled",
+                               expired_approval_id: uuid.UUID | None = None) -> int:
         cancelled = 0
 
         async def work(s, task: Task, proof) -> None:
             nonlocal cancelled
             repo = TaskRepository(s)
+            if expired_approval_id is not None and not await self._gate_still_expired(s, task, expired_approval_id):
+                return                                     # a valid decision (or anything else) got there first: keep it
             if await repo.running_run(task_id) is not None or await repo.unterminated_executions(task_id):
                 return                                     # a live/unproven run exists: not ours to cancel here
             await s.execute(
@@ -1390,7 +1428,7 @@ class Runner:
             for step in await repo.steps_for_task(task_id):
                 if StepState(step.status) in (StepState.RUNNING, StepState.WAITING_APPROVAL):
                     await change_step_state(s, step, StepState.CANCELLED, error="cancelled")
-            await change_task_state(s, task, TaskState.CANCELLED, reason="cancelled", project_proof=proof)
+            await change_task_state(s, task, TaskState.CANCELLED, reason=reason, project_proof=proof)
             cancelled = 1
 
         await self.workflow.finalizer.finalize_task_with_proof(task_id, work)
