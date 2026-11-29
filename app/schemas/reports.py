@@ -73,6 +73,7 @@ class ArtifactListOut(_Out):
     next_offset: int | None
     limit: int
     offset: int
+    not_applicable_kinds: list[str] = []     # kinds this kind of task never produces (a test run has no plan or review): not "missing"
     sanitization: SanitizationOut
 
 
@@ -85,6 +86,7 @@ class IssueOut(_Out):
 class TaskSummaryOut(_Out):
     id: uuid.UUID
     project_id: uuid.UUID | None = None
+    mode: str = "WORKFLOW"                   # WORKFLOW | TEST_ONLY
     status: str
     plan_revision: int
     workflow_iteration: int
@@ -198,8 +200,9 @@ class HistoricalCompletionOut(_Out):
 class ReEvaluationOut(_Out):
     """The conditions evaluated NOW against the stored artifacts. It neither confirms nor cancels a past COMPLETED."""
     evaluated_at: datetime
+    applicable: bool = True                  # false for a test run: the Definition of Done of a workflow task does not apply
     evaluation_basis: dict[str, str | int | None]
-    all_met: bool
+    all_met: bool | None                     # a bool whenever `applicable`; null when it is not applicable
     conditions: list[ConditionOut]
     note: str
 
@@ -242,6 +245,7 @@ class ReportOut(_Out):
     task: TaskSummaryOut
     outcome: str
     outcome_note: str
+    not_applicable: list[str] = []           # sections this kind of task never has (test run: plan, review, implementation)
     plan: PlanOut | None = None
     design_review: ReviewOut | None = None
     implementation: ImplementationOut | None = None
@@ -254,6 +258,25 @@ class ReportOut(_Out):
     last_transition: LastTransitionOut | None = None
     next_actions: list[NextActionOut]
     runtime: RuntimeOut
+    sanitization: SanitizationOut
+
+
+class TestRunProcessOut(_Out):
+    """What the task's recorded command executions say, without any pid or process identity."""
+    __test__ = False
+    commands: int                            # recorded command executions of the run
+    finished: int                            # of those, the ones that reported a finish
+    unfinished: int                          # started but never reported a finish: termination is NOT confirmed
+    terminated_recorded: int                 # of those, the ones with a recorded process termination
+
+
+class TestRunDetailOut(_Out):
+    """GET /test-runs/{id}: one Project Test Run as recorded."""
+    __test__ = False
+    run: TaskSummaryOut
+    tests: TestRunOut | None = None          # null until the test step recorded a result
+    process: TestRunProcessOut
+    next_actions: list[NextActionOut]
     sanitization: SanitizationOut
 
 
@@ -417,6 +440,17 @@ def _report_fallback(payload: dict) -> dict:
            "code_review": None, "iterations": [], "human_gates": [], "last_transition": None}
     _note(out, SanitizeReason.SIZE_LIMIT, section="all optional sections")
     return out
+
+
+# test run detail ---------------------------------------------------------------------------------------------------------
+def _test_run_fallback(payload: dict) -> dict:
+    out = {**payload, "tests": None}
+    _note(out, SanitizeReason.SIZE_LIMIT, section="tests")
+    return out
+
+
+def render_test_run(payload: dict) -> TestRunDetailOut:
+    return finalize(TestRunDetailOut, payload, P.REPORT_RESPONSE_MAX_BYTES, [], _test_run_fallback)
 
 
 def render_report(payload: dict) -> ReportOut:

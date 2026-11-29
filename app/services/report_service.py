@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from app.db import Database
 from app.infra.response_sanitizer import LOSSY, TRUNCATION_MARK, Sanitizer, SanitizeReason
 from app.models.states import (STEP_CODE_REVIEW, STEP_DESIGN_REVIEW, STEP_DEVELOP, STEP_PLAN, STEP_TEST, StepState,
-                               TaskState)
+                               TaskMode, TaskState)
 from app.models.tables import Execution, Task, TaskStep
 from app.repositories.approval_repository import ExecutionRequestRepository
 from app.repositories.artifact_repository import ArtifactRepository
@@ -36,6 +36,19 @@ HISTORICAL_NOTE = ("Only the stored COMPLETED transition is shown. The Definitio
                    "stored, so it is UNKNOWN and is not reconstructed here.")
 RE_EVALUATION_NOTE = ("The conditions evaluated now against the stored artifacts. This neither confirms nor cancels a past "
                       "COMPLETED, and it does not compare the live workspace.")
+# A test run (mode TEST_ONLY) runs no agent: these kinds and report sections are NOT APPLICABLE to it, which is not the same as
+# "absent" or "failed". Its one artifact is the TEST step.
+TEST_ONLY_NOT_APPLICABLE_KINDS = (STEP_PLAN, STEP_DESIGN_REVIEW, STEP_DEVELOP, STEP_CODE_REVIEW)
+TEST_ONLY_NOT_APPLICABLE_SECTIONS = ("plan", "design_review", "implementation", "code_review")
+TEST_ONLY_OUTCOME_NOTE = {
+    TaskState.COMPLETED: ("The project's tests ran and every completion condition of a test run was met. A test run changes "
+                          "nothing on purpose; this says nothing about whether any code was accepted."),
+    TaskState.FAILED: "The test run ended without meeting its completion conditions; see failure_reason and next_actions.",
+    TaskState.CANCELLED: "The test run was cancelled; no result was produced.",
+}
+TEST_ONLY_RE_EVALUATION_NOTE = ("Not applicable: the Definition of Done of a workflow task (plan, design review, code review) "
+                                "does not apply to a test run, and the conditions of a test run were not stored, so nothing is "
+                                "re-evaluated here. See `tests` and `failure_reason`.")
 IN_PROGRESS = (TaskState.PLANNING, TaskState.DESIGN_REVIEWING, TaskState.DEVELOPING, TaskState.TESTING,
                TaskState.REVIEWING, TaskState.RETRYING)
 
@@ -184,6 +197,17 @@ class ReportService:
                 "validity": validity.of(step), "created_at": step.created_at, "finished_at": step.finished_at,
                 "summary": _s(sanitizer, (step.output or {}).get("summary") or (step.output or {}).get("agent_summary"), 300)}
 
+    @staticmethod
+    def _is_test_run(task: Task) -> bool:
+        return task.mode == str(TaskMode.TEST_ONLY)
+
+    def _task_dict(self, task: Task) -> dict:
+        return {"id": task.id, "project_id": task.project_id, "mode": task.mode, "status": task.status,
+                "plan_revision": task.plan_revision, "workflow_iteration": task.workflow_iteration,
+                "replan_count": task.replan_count, "cli_invocations": task.cli_invocations,
+                "run_seconds": float(task.run_seconds), "failure_reason": task.failure_reason,
+                "created_at": task.created_at, "updated_at": task.updated_at}
+
     # --- artifacts ------------------------------------------------------------------------------------------
     async def artifact_list(self, task_id: uuid.UUID, kind: str | None, limit: int, offset: int) -> dict:
         validate_artifact_kind(kind, KINDS)
@@ -198,6 +222,7 @@ class ReportService:
         end = offset + len(items)
         return {"items": items, "total": total, "returned": len(items), "omitted_items": 0, "has_more": end < total,
                 "size_limited": False, "next_offset": end if end < total else None, "limit": limit, "offset": offset,
+                "not_applicable_kinds": list(TEST_ONLY_NOT_APPLICABLE_KINDS) if self._is_test_run(task) else [],
                 "sanitization": sanitizer.sanitization()}
 
     async def artifact_detail(self, task_id: uuid.UUID, artifact_id: uuid.UUID) -> dict:
@@ -214,6 +239,35 @@ class ReportService:
         return {**self._summary(step, _Validity(task, every), sanitizer), "content": content,
                 "error": error if step.error else None, "sanitization": sanitizer.sanitization()}
 
+    # --- one test run -----------------------------------------------------------------------------------------
+    async def test_run(self, task_id: uuid.UUID) -> dict:
+        """GET /test-runs/{id}: the run, its recorded result, a pid-free summary of its command executions and what to do next.
+        Only a TEST_ONLY task is a test run; any other task is 'not found' here."""
+        async with self.db.transaction() as s:
+            task = await self._task(s, task_id)
+            if not self._is_test_run(task):
+                raise NotFound("test run not found")
+            repo = ArtifactRepository(s)
+            steps = await repo.all_steps(task_id)
+            sanitizer = _Clean(Sanitizer(await repo.known_session_ids(task_id)))
+            test_step = _latest_succeeded(steps).get(STEP_TEST)
+            orchestrator_run = await repo.orchestrator_test_run(test_step.id) if test_step else None
+            gates = await repo.gates(task_id)
+            executions = await TaskRepository(s).executions_for_task(task_id)
+            open_request = await ExecutionRequestRepository(s).open_for_task(task_id)
+        pending = [g for g, d in gates if g.status == "PENDING"]
+        commands = [e for e in executions if (e.detail or {}).get("orchestrator_test_run") is not True]
+        payload = {
+            "run": self._task_dict(task),
+            "tests": self._tests(task, test_step, orchestrator_run, _Validity(task, steps), sanitizer),
+            "process": {"commands": len(commands), "finished": sum(e.finished_at is not None for e in commands),
+                        "unfinished": sum(e.finished_at is None for e in commands),
+                        "terminated_recorded": sum(e.terminated_at is not None for e in commands)},
+            "next_actions": self._next_actions(task, pending, open_request is not None)}
+        payload["run"]["failure_reason"] = _s(sanitizer, task.failure_reason, 64) if task.failure_reason else None
+        payload["sanitization"] = sanitizer.sanitization()
+        return payload
+
     # --- report -----------------------------------------------------------------------------------------------
     async def report(self, task_id: uuid.UUID) -> dict:
         async with self.db.transaction() as s:
@@ -229,15 +283,13 @@ class ReportService:
             open_request = await ExecutionRequestRepository(s).open_for_task(task_id)
         validity = _Validity(task, steps)
         latest = validity.latest
+        is_test_run = self._is_test_run(task)
         pending = [g for g, d in gates if g.status == "PENDING"]
         payload = {
-            "task": {"id": task.id, "project_id": task.project_id, "status": task.status,
-                     "plan_revision": task.plan_revision, "workflow_iteration": task.workflow_iteration,
-                     "replan_count": task.replan_count, "cli_invocations": task.cli_invocations,
-                     "run_seconds": float(task.run_seconds), "failure_reason": task.failure_reason,
-                     "created_at": task.created_at, "updated_at": task.updated_at},
+            "task": self._task_dict(task),
             "outcome": task.status,
-            "outcome_note": OUTCOME_NOTE.get(TaskState(task.status), "The task has not reached a final state."),
+            "outcome_note": self._outcome_note(task),
+            "not_applicable": list(TEST_ONLY_NOT_APPLICABLE_SECTIONS) if is_test_run else [],
             "plan": self._plan(latest.get(STEP_PLAN), validity, sanitizer),
             "design_review": self._review(latest.get(STEP_DESIGN_REVIEW), validity, sanitizer),
             "implementation": self._implementation(latest.get(STEP_DEVELOP), validity, sanitizer),
@@ -246,7 +298,8 @@ class ReportService:
             "iterations": self._iterations(steps, sanitizer),
             "human_gates": [self._gate(g, d, sanitizer) for g, d in gates[-P.REPORT_GATES_MAX:]],
             "historical_completion": self._historical(completed),
-            "current_re_evaluation": self._re_evaluation(task, validity, len(pending)),
+            "current_re_evaluation": (self._test_run_re_evaluation(task) if is_test_run
+                                      else self._re_evaluation(task, validity, len(pending))),
             "last_transition": self._transition(last, sanitizer),
             "next_actions": self._next_actions(task, pending, open_request is not None),
             "runtime": self._runtime(),
@@ -254,6 +307,19 @@ class ReportService:
         payload["task"]["failure_reason"] = _s(sanitizer, task.failure_reason, 64) if task.failure_reason else None
         payload["sanitization"] = sanitizer.sanitization()          # last: every section above has been built
         return payload
+
+    def _outcome_note(self, task: Task) -> str:
+        state = TaskState(task.status)
+        if self._is_test_run(task):
+            return TEST_ONLY_OUTCOME_NOTE.get(state, "The test run has not reached a final state.")
+        return OUTCOME_NOTE.get(state, "The task has not reached a final state.")
+
+    def _test_run_re_evaluation(self, task: Task) -> dict:
+        """A test run has no Definition of Done to re-evaluate (it has no plan or review, and the conditions it was judged by
+        are not stored), so the workflow checker is NOT called: not applicable, nothing met or unmet."""
+        return {"evaluated_at": self._now(), "applicable": False,
+                "evaluation_basis": {"plan_revision": task.plan_revision, "workflow_iteration": task.workflow_iteration},
+                "all_met": None, "conditions": [], "note": TEST_ONLY_RE_EVALUATION_NOTE}
 
     def _plan(self, step, validity, sanitizer):
         if step is None:
@@ -367,7 +433,7 @@ class ReportService:
             current_code_fingerprint=fingerprint, requirements_hash=task.requirements_hash,
             test_policy_hash=task.test_policy_hash, design_review_passed=design_ok, pending_approvals=pending,
             profile_hash=task.profile_hash, profile_criteria=profile_criteria_of(task)))
-        return {"evaluated_at": self._now(),
+        return {"evaluated_at": self._now(), "applicable": True,
                 "evaluation_basis": {"plan_artifact_id": str(plan.id) if plan else None,
                                      "design_review_artifact_id": str(design.id) if design else None,
                                      "test_artifact_id": str(test.id) if test else None,
@@ -394,6 +460,25 @@ class ReportService:
         return {"state": "KNOWN", "ready": snap.ready, "blockers": list(snap.blockers), "warnings": list(snap.warnings),
                 "sweeper": snap.sweeper, "background_degraded": snap.background_degraded}
 
+    @staticmethod
+    def _test_run_final_actions(task: Task) -> list[dict]:
+        """What to do with a FINISHED test run. A new run is always POST /projects/{id}/test-runs."""
+        new_run = f"Start another run: POST /projects/{task.project_id}/test-runs"
+        status = TaskState(task.status)
+        if status is TaskState.COMPLETED:
+            return [{"code": "VIEW_RESULT", "text": "The project's tests passed. Read `tests` for the result. " + new_run}]
+        if status is TaskState.CANCELLED:
+            return [{"code": "START_NEW_TEST_RUN", "text": "The test run was cancelled. " + new_run}]
+        reason = task.failure_reason
+        if reason in (P.TEST_RUN_TESTS_FAILED, P.TEST_RUN_NO_JUNIT, P.TEST_RUN_TOO_FEW_TESTS, P.TEST_RUN_TESTS_TIMEOUT):
+            return [{"code": "INSPECT_TEST_RESULT",
+                     "text": "Read `tests` (failures, reason, output tail), fix the project, then start another run: "
+                             f"POST /projects/{task.project_id}/test-runs"}]
+        if reason == P.TEST_RUN_PROJECT_BUSY:
+            return [{"code": "RETRY_TEST_RUN", "text": "Another task kept the project's write lock. Wait for it to finish, then "
+                                                         f"start another run: POST /projects/{task.project_id}/test-runs"}]
+        return [{"code": "START_NEW_TEST_RUN", "text": "The test run did not complete. " + new_run}]
+
     def _next_actions(self, task: Task, pending: list, has_open_request: bool) -> list[dict]:
         status = TaskState(task.status)
         runtime = self._runtime()
@@ -410,6 +495,8 @@ class ReportService:
         if status is TaskState.WAITING_APPROVAL:
             return [{"code": "DECIDE_GATE", "text": f"Decide the open Human Gate: POST /approvals/{g.id}/decisions"}
                     for g in pending] or [{"code": "WAIT", "text": "A Human Gate is being processed."}]
+        if self._is_test_run(task):
+            return self._test_run_final_actions(task)
         if status is TaskState.COMPLETED:
             return [{"code": "REVIEW_CHANGES", "text": "Review the changes yourself, then accept, merge or deploy them. "
                                                          "COMPLETED is not acceptance."}]
